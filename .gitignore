@@ -21,3 +21,10 @@ node_modules
 
 # cli
 dist
+
+
+# Murmur
+.data/
+.env
+.env.local
+
