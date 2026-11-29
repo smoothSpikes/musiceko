@@ -160,6 +160,7 @@ function _createTrack(
 }
 
 
+
 function publishTrackWithShares(
     string calldata title,
     string calldata metadataCID,
@@ -188,13 +189,19 @@ function publishTrackWithShares(
     );
 
     uint256 totalShares;
-
     bool publisherIncluded;
 
     for (uint256 i = 0; i < wallets.length; i++) {
         address wallet = wallets[i];
 
         require(wallet != address(0), "Invalid contributor");
+
+        // Every contributor must be a registered Blockcgain artist.
+        require(
+            isRegisteredArtist[wallet],
+            "Contributor is not a registered artist"
+        );
+
         require(shares[i] > 0, "Share must be positive");
         require(!isContributor[trackId][wallet], "Duplicate contributor");
 
@@ -219,8 +226,7 @@ function publishTrackWithShares(
     require(publisherIncluded, "Publisher must be included");
     require(totalShares == TOTAL_BPS, "Shares must equal 100%");
 
- agreementHashes[trackId] = agreementHash;
-
+    agreementHashes[trackId] = agreementHash;
     proposalStatus[trackId] = ProposalStatus.Pending;
 
     emit ContributorProposalCreated(
@@ -228,10 +234,8 @@ function publishTrackWithShares(
         msg.sender,
         wallets.length
     );
-
-    // The agreement hash is associated with the proposal.
-    // We will store it in the next section.
 }
+
 
     /// @notice Lets the artist pause or resume sales of one of their tracks.
    ///         Existing buyers keep their access either way.

@@ -1,5 +1,5 @@
 "use client";
-
+import { CollaborationsInbox } from "~~/features/blockcgain/components/CollaborationsInbox";
 import Link from "next/link";
 import type { NextPage } from "next";
 import { formatEther, isAddress, type Address} from "viem";
@@ -163,11 +163,12 @@ const Studio = () => {
             </ul>
           )}
         </section>
-
-      {address && isAddress(address) && (
-  <RecentSales artist={address as Address} />
-)}
-	
+{address && isAddress(address) && (
+  <>
+    <CollaborationsInbox />
+    <RecentSales artist={address as Address} />
+  </>
+)}	
 	</div>
     </>
   );

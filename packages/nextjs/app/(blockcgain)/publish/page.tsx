@@ -5,13 +5,54 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { NextPage } from "next";
-import { parseEther } from "viem";
+import {
+  isAddress,
+  keccak256,
+  parseEther,
+  stringToHex,
+} from "viem";
+import type { Address } from "viem";
 import { useAccount, useSignMessage, usePublicClient } from "wagmi";
 
 import { useTracks } from "~~/features/blockcgain/components/CatalogueProvider";
 import { ConnectPrompt } from "~~/features/blockcgain/components/StateNotice";
-import { PUBLISH_STEPS, prepareRelease } from "~~/features/blockcgain/application/publish-track";
-import { useScaffoldReadContract, useScaffoldWriteContract } from "~~/hooks/scaffold-eth";
+import {
+  PUBLISH_STEPS,
+  prepareRelease,
+} from "~~/features/blockcgain/application/publish-track";
+import {
+  useScaffoldReadContract,
+  useScaffoldWriteContract,
+} from "~~/hooks/scaffold-eth";
+
+type CollaboratorInput = {
+  wallet: string;
+  percentage: string;
+};
+
+/**
+ * Converts a percentage into basis points.
+ * Supports up to two decimal places:
+ * 50 = 5000, 12.5 = 1250, 0.01 = 1.
+ */
+const percentageToBps = (value: string): number | null => {
+  const normalized = value.trim();
+
+  if (!/^\d{1,3}(\.\d{1,2})?$/.test(normalized)) {
+    return null;
+  }
+
+  const [whole, fraction = ""] = normalized.split(".");
+  const bps =
+    Number(whole) * 100 +
+    Number((fraction + "00").slice(0, 2));
+
+  if (!Number.isSafeInteger(bps) || bps <= 0 || bps > 10_000) {
+    return null;
+  }
+
+  return bps;
+};
 
 // ============================================================
 // ARTIST REGISTRATION
@@ -41,13 +82,11 @@ const RegisterArtist = ({
     setChecking(true);
 
     try {
-      // Submit the registration transaction.
       const txHash = await writeContractAsync({
         functionName: "registerArtist",
         args: [name.trim()],
       });
 
-      // Ensure we received a valid transaction hash.
       if (!txHash) {
         throw new Error("Registration transaction hash was not returned.");
       }
@@ -56,7 +95,6 @@ const RegisterArtist = ({
         throw new Error("Unable to connect to the blockchain.");
       }
 
-      // Wait until the transaction is mined.
       const receipt = await publicClient.waitForTransactionReceipt({
         hash: txHash,
       });
@@ -65,7 +103,6 @@ const RegisterArtist = ({
         throw new Error("Artist registration transaction failed.");
       }
 
-      // Refresh the artist registration state.
       const registered = await onDone();
 
       if (!registered) {
@@ -143,24 +180,116 @@ const PublishForm = () => {
     contractName: "MusicRegistry",
   });
 
+  // Track information
   const [title, setTitle] = useState("");
   const [price, setPrice] = useState("");
   const [genre, setGenre] = useState("");
   const [description, setDescription] = useState("");
 
+  // Collaboration information
+  const [collaborative, setCollaborative] = useState(false);
+  const [publisherShare, setPublisherShare] = useState("50");
+
+  const [collaborators, setCollaborators] = useState<CollaboratorInput[]>([
+    { wallet: "", percentage: "50" },
+  ]);
+
+  // Uploaded files
   const [file, setFile] = useState<File | null>(null);
   const [cover, setCover] = useState<File | null>(null);
 
+  // Publishing state
   const [step, setStep] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const busy = step !== null;
-  const ready = !!file && title.trim() !== "" && price.trim() !== "";
+
+  // ----------------------------------------------------------
+  // COLLABORATION VALIDATION
+  // ----------------------------------------------------------
+
+  const publisherBps = percentageToBps(publisherShare);
+
+  const collaboratorBps = collaborators.map(item =>
+    percentageToBps(item.percentage),
+  );
+
+  const totalBps =
+    (publisherBps ?? 0) +
+    collaboratorBps.reduce<number>(
+      (total, share) => total + (share ?? 0),
+      0,
+    );
+
+  const collaboratorAddresses = collaborators.map(item =>
+    item.wallet.trim().toLowerCase(),
+  );
+
+  const validCollaboratorAddresses =
+    collaborators.length > 0 &&
+    collaborators.every(item =>
+      isAddress(item.wallet.trim(), { strict: false }),
+    ) &&
+    new Set(collaboratorAddresses).size === collaborators.length &&
+    !collaboratorAddresses.includes(address?.toLowerCase() ?? "");
+
+  const collaborationError = !collaborative
+    ? null
+    : publisherBps === null
+      ? "Enter a valid publisher percentage."
+      : collaboratorBps.some(share => share === null)
+        ? "Every collaborator must have a valid positive percentage."
+        : !validCollaboratorAddresses
+          ? "Enter unique, valid collaborator wallets. The publisher must not be added twice."
+          : totalBps !== 10_000
+            ? `Your allocation currently totals ${(totalBps / 100).toFixed(2)}%. It must total exactly 100%.`
+            : null;
+
+  const ready =
+    !!file &&
+    title.trim() !== "" &&
+    price.trim() !== "" &&
+    (!collaborative || collaborationError === null);
+
+  // ----------------------------------------------------------
+  // COLLABORATOR MANAGEMENT
+  // ----------------------------------------------------------
+
+  const addCollaborator = () => {
+    if (collaborators.length >= 9 || busy) return;
+
+    setCollaborators(current => [
+      ...current,
+      { wallet: "", percentage: "0" },
+    ]);
+  };
+
+  const removeCollaborator = (index: number) => {
+    setCollaborators(current =>
+      current.filter((_, i) => i !== index),
+    );
+  };
+
+  const updateCollaborator = (
+    index: number,
+    field: keyof CollaboratorInput,
+    value: string,
+  ) => {
+    setCollaborators(current =>
+      current.map((item, i) =>
+        i === index ? { ...item, [field]: value } : item,
+      ),
+    );
+  };
+
+  // ----------------------------------------------------------
+  // PUBLISH TRANSACTION
+  // ----------------------------------------------------------
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    if (!file || !address) return;
+    if (!file || !address || busy) return;
 
     setError(null);
 
@@ -198,44 +327,114 @@ const PublishForm = () => {
       // Publish the track on-chain.
       setStep(4);
 
-      const txHash = await writeContractAsync({
-        functionName: "publishTrack",
-        args: [
-          title.trim(),
-          prepared.metadataCID,
-          prepared.audioCID,
-          prepared.fileHash,
-          wei,
-        ],
-      });
+      let txHash: `0x${string}` | undefined;
 
+      if (!collaborative) {
+        // Preserve the original solo publishing path.
+        txHash = await writeContractAsync({
+          functionName: "publishTrack",
+          args: [
+            title.trim(),
+            prepared.metadataCID,
+            prepared.audioCID,
+            prepared.fileHash,
+            wei,
+          ],
+        });
+      } else {
+        // Revalidate the collaboration proposal.
+        if (collaborationError !== null || publisherBps === null) {
+          throw new Error(
+            collaborationError ?? "Invalid collaboration allocation.",
+          );
+        }
+
+        const contributors = [
+          {
+            wallet: address as Address,
+            share: publisherBps,
+          },
+          ...collaborators.map((item, index) => ({
+            wallet: item.wallet.trim() as Address,
+            share: collaboratorBps[index] as number,
+          })),
+        ];
+
+        // Ensure deterministic ordering for the agreement fingerprint.
+        contributors.sort((a, b) =>
+          a.wallet.toLowerCase().localeCompare(b.wallet.toLowerCase()),
+        );
+
+        const agreement = {
+          version: 1,
+          track: {
+            title: title.trim(),
+            metadataCID: prepared.metadataCID,
+            audioCID: prepared.audioCID,
+            fileHash: prepared.fileHash,
+            price: wei.toString(),
+          },
+          publisher: address.toLowerCase(),
+          contributors: contributors.map(item => ({
+            wallet: item.wallet.toLowerCase(),
+            shareBps: item.share,
+          })),
+        };
+
+        const agreementHash = keccak256(
+          stringToHex(JSON.stringify(agreement)),
+        );
+
+        // Create a pending collaboration proposal.
+        txHash = await writeContractAsync({
+          functionName: "publishTrackWithShares",
+          args: [
+            title.trim(),
+            prepared.metadataCID,
+            prepared.audioCID,
+            prepared.fileHash,
+            wei,
+            contributors.map(item => item.wallet),
+            contributors.map(item => item.share),
+            agreementHash,
+          ],
+        });
+      }
+
+      // Validate the returned transaction hash.
       if (!txHash) {
-        throw new Error("Publishing transaction hash was not returned.");
+        throw new Error("The publishing transaction was not submitted.");
       }
 
       if (!publicClient) {
-        throw new Error("Unable to connect to the blockchain.");
+        throw new Error("Unable to connect to the blockchain client.");
       }
 
+      // Wait for blockchain confirmation.
       const receipt = await publicClient.waitForTransactionReceipt({
         hash: txHash,
       });
 
       if (receipt.status !== "success") {
-        throw new Error("Track publishing transaction failed.");
+        throw new Error("The publishing transaction failed.");
       }
 
+      // Refresh the catalogue.
       await refetch();
 
+      // Navigate to Studio.
       router.push("/studio");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Publishing failed.",
       );
-
       setStep(null);
     }
   };
+
+  // ==========================================================
+  // PUBLISH FORM
+  // ==========================================================
 
   return (
     <form className="m-form" onSubmit={submit}>
@@ -247,6 +446,7 @@ const PublishForm = () => {
         wallets that buy it.
       </p>
 
+      {/* Audio file */}
       <div className="m-field">
         <label htmlFor="track-file">Audio file</label>
 
@@ -263,6 +463,7 @@ const PublishForm = () => {
         <p className="m-help">MP3, WAV, M4A or OGG. Up to 100 MB.</p>
       </div>
 
+      {/* Track title */}
       <div className="m-field">
         <label htmlFor="track-title">Title</label>
 
@@ -276,6 +477,7 @@ const PublishForm = () => {
         />
       </div>
 
+      {/* Price */}
       <div className="m-field">
         <label htmlFor="track-price">Price (ETH)</label>
 
@@ -291,6 +493,7 @@ const PublishForm = () => {
         />
       </div>
 
+      {/* Genre */}
       <div className="m-field">
         <label htmlFor="track-genre">Genre</label>
 
@@ -304,6 +507,7 @@ const PublishForm = () => {
         />
       </div>
 
+      {/* Description */}
       <div className="m-field">
         <label htmlFor="track-desc">Description</label>
 
@@ -317,6 +521,137 @@ const PublishForm = () => {
         />
       </div>
 
+      {/* Collaboration mode */}
+      <div className="m-field">
+        <label>Release ownership</label>
+
+        <label className="m-help">
+          <input
+            type="checkbox"
+            checked={collaborative}
+            disabled={busy}
+            onChange={e => setCollaborative(e.target.checked)}
+          />
+          {" "}This track has collaborators
+        </label>
+
+        {!collaborative && (
+          <p className="m-help">
+            Solo release: you retain 100% ownership and revenue.
+          </p>
+        )}
+      </div>
+
+      {/* Collaboration allocation */}
+      {collaborative && (
+        <div className="m-panel">
+          <h3>Revenue and ownership allocation</h3>
+
+          <p className="m-help">
+            Define how the track's revenue is shared. The publisher is
+            automatically included in the agreement.
+          </p>
+
+          {/* Publisher share */}
+          <div className="m-field">
+            <label htmlFor="publisher-share">
+              Your share — publisher (%)
+            </label>
+
+            <input
+              id="publisher-share"
+              className="m-input m-mono"
+              type="number"
+              min="0.01"
+              max="100"
+              step="0.01"
+              value={publisherShare}
+              disabled={busy}
+              onChange={e => setPublisherShare(e.target.value)}
+            />
+          </div>
+
+          {/* Collaborators */}
+          <div className="m-field">
+            <label>Collaborators</label>
+
+            {collaborators.map((collaborator, index) => (
+              <div key={index} className="m-field">
+                <label htmlFor={`collaborator-wallet-${index}`}>
+                  Collaborator {index + 1} wallet
+                </label>
+
+                <input
+                  id={`collaborator-wallet-${index}`}
+                  className="m-input m-mono"
+                  placeholder="0x..."
+                  value={collaborator.wallet}
+                  disabled={busy}
+                  onChange={e =>
+                    updateCollaborator(index, "wallet", e.target.value)
+                  }
+                />
+
+                <label htmlFor={`collaborator-share-${index}`}>
+                  Revenue share (%)
+                </label>
+
+                <input
+                  id={`collaborator-share-${index}`}
+                  className="m-input m-mono"
+                  type="number"
+                  min="0.01"
+                  max="100"
+                  step="0.01"
+                  value={collaborator.percentage}
+                  disabled={busy}
+                  onChange={e =>
+                    updateCollaborator(index, "percentage", e.target.value)
+                  }
+                />
+
+                <button
+                  type="button"
+                  className="m-btn"
+                  disabled={busy || collaborators.length <= 1}
+                  onClick={() => removeCollaborator(index)}
+                >
+                  Remove collaborator
+                </button>
+              </div>
+            ))}
+
+            <button
+              type="button"
+              className="m-btn"
+              disabled={busy || collaborators.length >= 9}
+              onClick={addCollaborator}
+            >
+              + Add collaborator
+            </button>
+          </div>
+
+          {/* Allocation status */}
+          <div className="m-field">
+            <strong>
+              Total allocation: {(totalBps / 100).toFixed(2)}%
+            </strong>
+
+            {collaborationError ? (
+              <p className="m-error" role="alert">
+                {collaborationError}
+              </p>
+            ) : (
+              <p className="m-help">
+                Allocation is valid. All collaborators must accept before
+                the track can be finalized.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Cover image */}
       <div className="m-field">
         <label htmlFor="track-cover">Cover image (optional)</label>
 
@@ -334,6 +669,7 @@ const PublishForm = () => {
         </p>
       </div>
 
+      {/* Publishing progress */}
       {busy && (
         <ol className="m-steps" aria-live="polite">
           {PUBLISH_STEPS.map((label, i) => (
@@ -353,12 +689,14 @@ const PublishForm = () => {
         </ol>
       )}
 
+      {/* Error message */}
       {error && (
         <p className="m-error" role="alert">
           {error}
         </p>
       )}
 
+      {/* Submit */}
       <button
         type="submit"
         className="m-btn m-btn-primary"
@@ -433,4 +771,4 @@ const PublishPage: NextPage = () => {
 };
 
 export default PublishPage;
-  
+
