@@ -39,7 +39,6 @@ if (existing) {
 }
 
 await putKey(audioCID, address, key); 
-    await putKey(audioCID, address, key);
     return { ok: true };
   });
 }

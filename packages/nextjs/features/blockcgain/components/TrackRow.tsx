@@ -20,8 +20,9 @@ export const TrackRow = ({
   showArt?: boolean;
   trailing?: ReactNode;
 }) => {
-  const { current, isPlaying, playTrack } = usePlayer();
-  const isCurrent = current?.id === track.id;
+  
+const { current, isPlaying, playTrack, downloadTrack } = usePlayer();
+const isCurrent = current?.id === track.id;
   const active = isCurrent && isPlaying;
 
   const columns = ["32px", showArt && "44px", "minmax(0,1fr)", track.duration > 0 && "auto", trailing && "auto"]
@@ -59,7 +60,36 @@ export const TrackRow = ({
         <p className="m-track-artist">{track.artist}</p>
       </div>
       {track.duration > 0 && <span className="m-track-dur">{formatTime(track.duration)}</span>}
-      {trailing}
+      {trailing ?? (
+  track.access === "full" && (
+    <button
+      type="button"
+      className="m-track-download"
+      aria-label={`Download ${track.title}`}
+      title="Download track"
+      onClick={e => {
+        e.stopPropagation();
+        void downloadTrack(track);
+      }}
+    >
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <path d="m7 10 5 5 5-5" />
+        <path d="M12 15V3" />
+      </svg>
+    </button>
+  )
+)}
     </li>
   );
 };

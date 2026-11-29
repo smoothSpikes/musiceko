@@ -6,6 +6,7 @@ import { useAccount, useSignMessage } from "wagmi";
 import { resolveAudioUrl } from "~~/features/blockcgain/infrastructure/encryption/audio";
 import type { PlayerTrack as Track } from "~~/features/blockcgain/types";
 import { notification } from "~~/utils/scaffold-eth";
+import { getAudioExtension, sanitizeFilename } from "~~/features/blockcgain/lib/audioFilename";
 
 type PlayerContextValue = {
   current: Track | null;
@@ -17,6 +18,7 @@ type PlayerContextValue = {
   duration: number;
   volume: number;
   playTrack: (track: Track, queue?: Track[]) => void;
+  downloadTrack: (track: Track) => Promise<void>; // ADD THIS
   toggle: () => void;
   next: () => void;
   prev: () => void;
@@ -86,6 +88,54 @@ export const PlayerProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
+  const downloadTrack = useCallback(async (track: Track) => {
+  if (track.access !== "full") {
+    notification.error("Purchase this track before downloading it.");
+    return;
+  }
+
+  if (!walletRef.current.address) {
+    notification.error("Connect your wallet to download this track.");
+    return;
+  }
+
+  try {
+    notification.info("Preparing your download...");
+
+    const url = await resolveAudioUrl(track, walletRef.current);
+
+    const response = await fetch(url);
+
+    if (!response.ok) {
+      throw new Error("Could not retrieve the audio file.");
+    }
+
+    const blob = await response.blob();
+
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    const filename = sanitizeFilename(track.title);
+    const extension = getAudioExtension(track.mime);
+
+    link.href = objectUrl;
+    link.download = `${filename}.${extension}`;
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    // Give the browser time to start the download before revoking.
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+
+    notification.success("Download started.");
+  } catch (error) {
+    notification.error(
+      error instanceof Error ? error.message : "Download failed.",
+    );
+  }
+}, []);
+
   useEffect(() => {
     const audio = new Audio();
     audio.preload = "auto";
@@ -137,6 +187,7 @@ export const PlayerProvider = ({ children }: { children: ReactNode }) => {
     else audio.pause();
   }, [loadAndPlay]);
 
+
   const playTrack = useCallback(
     (track: Track, q: Track[] = [track]) => {
       if (loadedKeyRef.current === keyOf(track)) {
@@ -148,6 +199,8 @@ export const PlayerProvider = ({ children }: { children: ReactNode }) => {
     },
     [loadAndPlay, toggle],
   );
+
+  downloadTrack: (track: Track) => Promise<void>;
 
   const seek = useCallback((seconds: number) => {
     const audio = audioRef.current;
@@ -208,8 +261,9 @@ export const PlayerProvider = ({ children }: { children: ReactNode }) => {
       prev,
       seek,
       setVolume,
+      downloadTrack,
     }),
-    [queue, index, isPlaying, loading, time, duration, volume, playTrack, toggle, next, prev, seek, setVolume],
+    [queue, index, isPlaying, loading, time, duration, volume, playTrack, toggle, next, prev, seek, setVolume, downloadTrack],
   );
 
   return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;

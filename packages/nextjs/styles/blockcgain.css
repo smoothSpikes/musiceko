@@ -1420,6 +1420,26 @@
   flex-direction: column;
 }
 
+.m-track-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  transition: opacity 150ms ease, background 150ms ease;
+}
+
+.m-track-download:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
 .m-row {
   display: flex;
   align-items: center;

@@ -40,6 +40,8 @@ contract MusicRegistry {
     mapping(uint256 => mapping(address => bool)) public isContributor;
     mapping(uint256 => ProposalStatus) public proposalStatus;
 mapping(uint256 => bytes32) public agreementHashes;
+mapping(bytes32 => uint256) public commitBlock;    
+mapping(bytes32 => uint256) public trackIdByHash;  
 
     uint256 public constant MAX_CONTRIBUTORS = 10;
     uint256 public constant TOTAL_BPS = 10_000;
@@ -95,6 +97,12 @@ mapping(uint256 => bytes32) public agreementHashes;
 
         emit ArtistRegistered(msg.sender, name, block.timestamp);
     }
+    function commitToFile(bytes32 commitment) external onlyRegisteredArtist {
+    require(commitment != bytes32(0), "Invalid commitment");
+    require(commitBlock[commitment] == 0, "Already committed");
+
+    commitBlock[commitment] = block.number;
+}
 
  	function publishTrack(
     string calldata title,
@@ -143,8 +151,15 @@ function _createTrack(
     require(bytes(encryptedAudioCID).length > 0, "Audio CID required");
     require(originalFileHash != bytes32(0), "File hash required");
     require(price > 0, "Price must be greater than zero");
+    require(trackIdByHash[originalFileHash] == 0, "File already registered");
+{
+    bytes32 c = keccak256(abi.encodePacked(msg.sender, originalFileHash));
+    require(commitBlock[c] != 0 && block.number > commitBlock[c], "Commit first");
+    delete commitBlock[c];
+}
 
     trackId = nextTrackId++;
+    trackIdByHash[originalFileHash] = trackId;
 
     Track storage t = tracks[trackId];
 
@@ -356,7 +371,7 @@ function cancelProposal(uint256 trackId) external {
     }
 
 tracks[trackId].available = false;
-
+delete trackIdByHash[t.originalFileHash];
     emit ContributorProposalCancelled(trackId);
 }
 

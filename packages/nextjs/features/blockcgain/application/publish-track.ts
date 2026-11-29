@@ -8,6 +8,7 @@ export const PUBLISH_STEPS = [
   "Encrypt the audio",
   "Upload files to IPFS",
   "Store the decryption key",
+  "Commit file hash on-chain",
   "Publish on-chain",
 ] as const;
 

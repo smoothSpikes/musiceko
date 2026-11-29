@@ -1,16 +1,18 @@
 
 "use client";
-
-import { useState } from "react";
-import type { FormEvent } from "react";
-import { useRouter } from "next/navigation";
-import type { NextPage } from "next";
 import {
+  encodePacked,
   isAddress,
   keccak256,
   parseEther,
   stringToHex,
 } from "viem";
+
+import { useState } from "react";
+import type { FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import type { NextPage } from "next";
+
 import type { Address } from "viem";
 import { useAccount, useSignMessage, usePublicClient } from "wagmi";
 
@@ -21,6 +23,7 @@ import {
   prepareRelease,
 } from "~~/features/blockcgain/application/publish-track";
 import {
+  useScaffoldContract,
   useScaffoldReadContract,
   useScaffoldWriteContract,
 } from "~~/hooks/scaffold-eth";
@@ -175,6 +178,9 @@ const PublishForm = () => {
   const { signMessageAsync } = useSignMessage();
   const publicClient = usePublicClient();
   const { refetch } = useTracks();
+  const { data: registryContract } = useScaffoldContract({
+    contractName: "MusicRegistry",
+  });
 
   const { writeContractAsync } = useScaffoldWriteContract({
     contractName: "MusicRegistry",
@@ -324,10 +330,68 @@ const PublishForm = () => {
         },
       );
 
-      // Publish the track on-chain.
-      setStep(4);
+      // ----------------------------------------------------------
+// FILE COMMITMENT
+// ----------------------------------------------------------
 
-      let txHash: `0x${string}` | undefined;
+if (!publicClient || !registryContract) {
+  throw new Error("Unable to connect to MusicRegistry.");
+}
+
+setStep(4);
+
+// Reproduce Solidity:
+// keccak256(abi.encodePacked(msg.sender, originalFileHash))
+const commitment = keccak256(
+  encodePacked(
+    ["address", "bytes32"],
+    [address, prepared.fileHash],
+  ),
+);
+
+// Check whether this wallet has already committed this file.
+let commitmentBlock = await registryContract.read.commitBlock([
+  commitment,
+]);
+
+// Create a commitment only if one does not already exist.
+if (commitmentBlock === 0n) {
+  const commitTxHash = await writeContractAsync({
+    functionName: "commitToFile",
+    args: [commitment],
+  });
+
+  if (!commitTxHash) {
+    throw new Error("File commitment transaction was not submitted.");
+  }
+
+  const commitReceipt = await publicClient.waitForTransactionReceipt({
+    hash: commitTxHash,
+  });
+
+  if (commitReceipt.status !== "success") {
+    throw new Error("File commitment transaction failed.");
+  }
+
+  commitmentBlock = commitReceipt.blockNumber;
+}
+
+// Ensure the publishing transaction is mined in a later block.
+const currentBlock = await publicClient.getBlockNumber();
+
+while (
+  (await publicClient.getBlockNumber()) <= commitmentBlock
+) {
+  await new Promise(resolve => setTimeout(resolve, 1000));
+}
+
+// ----------------------------------------------------------
+// PUBLISH TRACK
+// ----------------------------------------------------------
+
+setStep(5);
+
+let txHash: `0x${string}` | undefined;
 
       if (!collaborative) {
         // Preserve the original solo publishing path.
