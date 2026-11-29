@@ -42,32 +42,87 @@ function open(sealed: string): string {
   return Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
 }
 
+
 async function readAll(): Promise<Record<string, Entry>> {
   try {
-    return JSON.parse(await fs.readFile(FILE, "utf8"));
-  } catch {
-    return {};
+    const contents = await fs.readFile(FILE, "utf8");
+    const parsed: unknown = JSON.parse(contents);
+
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error("Invalid key-store format.");
+    }
+
+    return parsed as Record<string, Entry>;
+  } catch (error) {
+    // A missing file is normal on first startup.
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return {};
+    }
+
+    // Do not silently treat corruption or permission errors as an empty store.
+    throw error;
   }
 }
 
-// Serialise writes inside this process so two publishes cannot clobber each other.
+// Serialize writes and existence checks within this Node.js process.
 let queue: Promise<unknown> = Promise.resolve();
 
-export function putKey(audioCID: string, owner: string, keyBase64: string): Promise<void> {
+export function putKeyIfAbsent(
+  audioCID: string,
+  owner: string,
+  keyBase64: string,
+): Promise<boolean> {
   const job = queue.then(async () => {
     const all = await readAll();
-    all[audioCID] = { owner: owner.toLowerCase(), sealed: seal(keyBase64) };
-    await fs.mkdir(path.dirname(FILE), { recursive: true });
+
+    if (all[audioCID]) {
+      return false;
+    }
+
+    all[audioCID] = {
+      owner: owner.toLowerCase(),
+      sealed: seal(keyBase64),
+    };
+
+    await fs.mkdir(path.dirname(FILE), {
+      recursive: true,
+      mode: 0o700,
+    });
+
     const tmp = `${FILE}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(all), "utf8");
+
+    await fs.writeFile(
+      tmp,
+      JSON.stringify(all),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
     await fs.rename(tmp, FILE);
+
+    return true;
   });
+
   queue = job.catch(() => undefined);
+
   return job;
 }
-
-export async function getKey(audioCID: string): Promise<{ owner: string; key: string } | null> {
+export async function getKey(
+  audioCID: string,
+): Promise<{ owner: string; key: string } | null> {
   const entry = (await readAll())[audioCID];
+
   if (!entry) return null;
-  return { owner: entry.owner, key: open(entry.sealed) };
+
+  return {
+    owner: entry.owner,
+    key: open(entry.sealed),
+  };
 }

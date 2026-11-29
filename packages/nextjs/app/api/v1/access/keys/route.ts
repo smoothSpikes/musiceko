@@ -1,8 +1,8 @@
 import { verifySigned } from "~~/features/blockcgain/infrastructure/auth/auth";
 import { isRegisteredArtist } from "~~/features/blockcgain/infrastructure/blockchain/chain";
 import { HttpError, handle } from "~~/lib/http";
-import { getKey, putKey } from "~~/features/blockcgain/infrastructure/encryption/keyStore";
 import { sessionMessage } from "~~/features/blockcgain/services/messages";
+import { putKeyIfAbsent } from "~~/features/blockcgain/infrastructure/encryption/keyStore";
 
 export const runtime = "nodejs";
 
@@ -29,16 +29,15 @@ export async function POST(req: Request) {
     const address = await verifySigned(body.address, sessionMessage(Number(body.timestamp)), body.signature, body.timestamp);
     if (!(await isRegisteredArtist(address))) throw new HttpError(403, "Only registered artists can store keys.");
 
-  const existing = await getKey(audioCID);
+    const stored = await putKeyIfAbsent(audioCID, address, key);
 
-if (existing) {
+if (!stored) {
   throw new HttpError(
     409,
     "A key is already registered for this audio. Key replacement is not allowed.",
   );
 }
-
-await putKey(audioCID, address, key); 
+  
     return { ok: true };
   });
 }

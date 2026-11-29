@@ -25,7 +25,11 @@ describe("Blockcgain music ecosystem", function () {
     );
     await market.waitForDeployment();
 
+    // Register all potential contributors.
     await registry.connect(publisher).registerArtist("Producer");
+    await registry.connect(composer).registerArtist("Composer");
+    await registry.connect(vocalist).registerArtist("Vocalist");
+    await registry.connect(stranger).registerArtist("Stranger");
 
     const fileHash = ethers.keccak256(
       ethers.toUtf8Bytes("master")
@@ -51,6 +55,22 @@ describe("Blockcgain music ecosystem", function () {
     };
   }
 
+  // Commit the original file hash before publishing.
+  // This mirrors the frontend commitment:
+  // keccak256(abi.encodePacked(address, fileHash))
+  async function commitFile(
+    registry: any,
+    publisher: any,
+    fileHash: string
+  ) {
+    const commitment = ethers.solidityPackedKeccak256(
+      ["address", "bytes32"],
+      [publisher.address, fileHash]
+    );
+
+    await registry.connect(publisher).commitToFile(commitment);
+  }
+
   async function createProposal(
     registry: any,
     publisher: any,
@@ -60,6 +80,8 @@ describe("Blockcgain music ecosystem", function () {
     price: bigint,
     agreementHash: string
   ) {
+    await commitFile(registry, publisher, fileHash);
+
     return registry.connect(publisher).publishTrackWithShares(
       "Collaborative Track",
       "bafy-meta",
@@ -81,7 +103,7 @@ describe("Blockcgain music ecosystem", function () {
   }
 
   // --------------------------------------------------
-  // 1. LEGACY SINGLE-ARTIST WORKFLOW
+  // 1. SINGLE-ARTIST WORKFLOW
   // --------------------------------------------------
 
   describe("Single-artist publishing", function () {
@@ -96,6 +118,8 @@ describe("Blockcgain music ecosystem", function () {
       } = await deploySystem();
 
       const price = ethers.parseEther("0.01");
+
+      await commitFile(registry, publisher, fileHash);
 
       await registry.connect(publisher).publishTrack(
         "First light",
@@ -167,12 +191,11 @@ describe("Blockcgain music ecosystem", function () {
         await registry.isContributor(1n, vocalist.address)
       ).to.equal(true);
 
-      const shares = await registry.getRevenueShares(1n).catch(
-        () => null
-      );
-
       // Revenue shares are only readable after finalization.
-      expect(shares).to.equal(null);
+	await expect(
+  registry.getRevenueShares(1n)
+).to.be.revert(ethers);     
+
     });
 
     it("rejects duplicate contributor wallets", async function () {
@@ -184,6 +207,8 @@ describe("Blockcgain music ecosystem", function () {
         agreementHash,
         price
       } = await deploySystem();
+
+      await commitFile(registry, publisher, fileHash);
 
       await expect(
         registry.connect(publisher).publishTrackWithShares(
@@ -214,6 +239,8 @@ describe("Blockcgain music ecosystem", function () {
         price
       } = await deploySystem();
 
+      await commitFile(registry, publisher, fileHash);
+
       await expect(
         registry.connect(publisher).publishTrackWithShares(
           "Invalid Shares",
@@ -243,6 +270,8 @@ describe("Blockcgain music ecosystem", function () {
         agreementHash,
         price
       } = await deploySystem();
+
+      await commitFile(registry, publisher, fileHash);
 
       await expect(
         registry.connect(publisher).publishTrackWithShares(
@@ -486,9 +515,9 @@ describe("Blockcgain music ecosystem", function () {
       // Composer = 30%
       // Vocalist = 20%
       //
-      // First contributor: 50 wei
-      // Second contributor: 30 wei
-      // Last contributor: remaining 21 wei
+      // Publisher: 50 wei
+      // Composer: 30 wei
+      // Vocalist: remaining 21 wei
 
       expect(
         await market.pendingEarnings(publisher.address)

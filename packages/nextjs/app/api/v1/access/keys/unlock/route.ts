@@ -29,14 +29,15 @@ if (typeof body.address !== "string") {
   throw new HttpError(400, "Invalid wallet address.");
 }
 
-consumeNonce(body.nonce, body.address, "unlock");
-
 const address = await verifySigned(
   body.address,
   unlockMessage(trackId, Number(body.timestamp), String(body.nonce)),
   body.signature,
   body.timestamp,
 );
+
+// Consume only after the signature has been verified.
+consumeNonce(body.nonce, address, "unlock");
     const track = await getTrackInfo(trackId);
     if (!track) throw new HttpError(404, "Track not found.");
 

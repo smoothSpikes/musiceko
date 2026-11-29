@@ -22,12 +22,20 @@ const importKey = (raw: Uint8Array, usage: "encrypt" | "decrypt") =>
   crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, [usage]);
 
 export async function encryptBytes(data: ArrayBuffer, rawKey: Uint8Array): Promise<Blob> {
+  validateKey(rawKey);
   const iv = crypto.getRandomValues(new Uint8Array(IV_LEN));
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await importKey(rawKey, "encrypt"), data);
   return new Blob([iv as BlobPart, ct], { type: "application/octet-stream" });
 }
+function validateKey(rawKey: Uint8Array): void {
+  if (rawKey.length !== 32) {
+    throw new Error("Invalid encryption key. AES-256 requires 32 bytes.");
+  }
+}
 
 export async function decryptBytes(blob: ArrayBuffer, rawKey: Uint8Array): Promise<ArrayBuffer> {
+	  validateKey(rawKey);
+
   if (blob.byteLength <= IV_LEN) throw new Error("The audio file is corrupted.");
   const iv = new Uint8Array(blob, 0, IV_LEN);
   try {
